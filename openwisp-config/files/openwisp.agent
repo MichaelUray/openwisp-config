@@ -197,6 +197,7 @@ PERSISTENT_CHECKSUM="/etc/openwisp/checksum"
 CONFIGURATION_BACKUP="$WORKING_DIR/backup.tar.gz"
 BACKUP_FILE_LIST="$WORKING_DIR/backup_file_list.conf"
 REGISTRATION_PARAMETERS="$WORKING_DIR/registration_parameters"
+REGISTRATION_HEADERS="$WORKING_DIR/registration_headers"
 TEST_CHECKSUM="$WORKING_DIR/test_checksum"
 UPDATE_INFO="$WORKING_DIR/update_info"
 STATUS_REPORT="$WORKING_DIR/status_report"
@@ -286,7 +287,7 @@ register() {
 		-p daemon.info
 
 	local hostname raw macaddr name backend tags model os system hardware_id \
-		params keybase consistent_key exit_code message new prefix
+		params keybase consistent_key exit_code http_status is_controller message new prefix
 	hostname=$(uci get system.@system[0].hostname)
 	# use macaddr of interface specified in $MAC_INTERFACE
 	raw=$(ifconfig "$MAC_INTERFACE" 2>/dev/null)
@@ -330,7 +331,7 @@ register() {
 	if [ -n "$MANAGEMENT_IP" ]; then
 		params="$params&management_ip=$MANAGEMENT_IP"
 	fi
-	$FETCH_COMMAND --data "$params" \
+	http_status=$($FETCH_COMMAND --data "$params" \
 		--data-urlencode secret="$SHARED_SECRET" \
 		--data-urlencode name="$hostname" \
 		--data-urlencode hardware_id="$hardware_id" \
@@ -339,27 +340,50 @@ register() {
 		--data-urlencode model="$model" \
 		--data-urlencode os="$os" \
 		--data-urlencode system="$system" \
-		-i "$REGISTRATION_URL" >"$REGISTRATION_PARAMETERS"
+		--dump-header "$REGISTRATION_HEADERS" \
+		--output "$REGISTRATION_PARAMETERS" \
+		--write-out '%{http_code}' "$REGISTRATION_URL")
 	exit_code=$?
-	# report eventual failures and return
 	if [ "$exit_code" -ne "0" ]; then
+		rm -f "$REGISTRATION_HEADERS"
 		logger -s "Failed to connect to controller during registration: curl exit code $exit_code" \
 			-t openwisp \
 			-p daemon.err
 		return 1
 	fi
-	# exit if response does not seem to come from openwisp controller
-	check_header $REGISTRATION_PARAMETERS
-	if ! is_http_status $REGISTRATION_PARAMETERS 201; then
-		# get body of failure response, separated from header by a blank line (CRLF-ended)
-		message=$(awk 'BEGIN{RS="\r\n\r\n"}{if(NR>1)print $0}' $REGISTRATION_PARAMETERS)
+	# Only the final header block identifies the server after e.g. HTTP 100.
+	is_controller=$(awk '
+		/^HTTP\// { headers = 1; controller = 0 }
+		/^[[:space:]]*$/ { headers = 0 }
+		headers && tolower($0) ~ /^x-openwisp-controller:[[:space:]]*true[[:space:]]*$/ {
+			controller = 1
+		}
+		END { print controller + 0 }
+	' "$REGISTRATION_HEADERS")
+	rm -f "$REGISTRATION_HEADERS"
+	if [ "$is_controller" != 1 ]; then
+		case "$http_status" in
+			5[0-9][0-9])
+				logger -s "Registration temporarily failed (HTTP $http_status), will retry" \
+					-t openwisp \
+					-p daemon.warning
+				return 2
+				;;
+		esac
+		logger -s "Invalid url: missing X-Openwisp-Controller header" \
+			-t openwisp \
+			-p daemon.err
+		exit 4
+	fi
+	if [ "$http_status" != 201 ]; then
+		message=$(cat "$REGISTRATION_PARAMETERS")
 		logger -s "Registration failed! $message" \
 			-t openwisp \
 			-p daemon.err
 		# send registration-failed hotplug event
 		env -i ACTION="registration-failed" /sbin/hotplug-call openwisp
 		# if controller returns 403, stop retrying because it's useless
-		if is_http_status $REGISTRATION_PARAMETERS 403; then
+		if [ "$http_status" = 403 ]; then
 			exit 5
 		# in all other cases, keep re-trying because the problem can be fixed
 		# on the server (eg: self creation disabled and device needs to be created
