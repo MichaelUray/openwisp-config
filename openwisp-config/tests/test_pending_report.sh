@@ -7,7 +7,7 @@ sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
 
 awk '
-	/^(configuration_changed|update_configuration|retry_pending_report)\(\) \{/ { capture = 1 }
+	/^(configuration_changed|update_configuration|retry_pending_report|report_status|check_header|is_http_status)\(\) \{/ { capture = 1 }
 	capture { print }
 	/^}$/ { capture = 0 }
 ' "$agent" >"$sandbox/functions"
@@ -38,11 +38,16 @@ apply_configuration() {
 	return "$apply_result"
 }
 print_error_logs() { printf '%s\n' "$current_reason"; }
-report_status() {
+# Run the real report_status and record its arguments with a stub fetch command.
+fake_fetch() {
 	reports=$((reports + 1))
-	reported_status=$1
-	reported_reason=$2
-	return "$report_result"
+	reported_status=${3#*status=}
+	reported_reason=${5#error_reason=}
+	if [ "$report_result" -ne 0 ]; then
+		printf 'HTTP/1.1 503 Service Unavailable\r\n\r\n'
+	else
+		printf 'HTTP/1.1 200 OK\r\nX-Openwisp-Controller: true\r\n\r\n'
+	fi
 }
 mv() {
 	[ "$marker_writable" -eq 1 ] && command mv "$@"
@@ -64,7 +69,8 @@ reset_state() {
 	PERSISTENT_CHECKSUM="$workdir/persistent-checksum"
 	PENDING_REPORT="$workdir/pending-report"
 	APPLYING_CONF="$workdir/applying"
-	# Wird von update_configuration aus dem Agent-Skript gelesen.
+	# Used by the sourced agent functions.
+	export FETCH_COMMAND=fake_fetch KEY='' REPORT_URL='test' STATUS_REPORT="$workdir/status"
 	# shellcheck disable=SC2034
 	TEST_CONFIG=0
 	config='Test configuration'
@@ -126,18 +132,18 @@ expect test "$reports" -eq 2
 reset_state invalid_marker
 cycle
 printf '%s\n' 'invalid' >"$PENDING_REPORT"
-# Ein verworfener Marker liefert 1, und die Hauptschleife läuft weiter.
+# Discarding the invalid marker returns 1 without stopping the agent.
 run_cycle || expect test "$?" -eq 1
 expect test "$reports" -eq 1
 expect test ! -e "$PENDING_REPORT"
 
 reset_state error_retry
 apply_result=1 report_result=3
-current_reason=$(printf '%s\n' 'Ursprünglicher Fehler' 'Zweite Zeile')
+current_reason=$(printf '%s\n' 'Original error' 'Second line')
 original_reason=$current_reason
 cycle
 expect test "$(head -n 1 "$PENDING_REPORT")" = error
-current_reason='Neuere, unbeteiligte Logzeile'
+current_reason='Unrelated later log entry'
 report_result=0
 cycle
 expect test "$reported_status" = error

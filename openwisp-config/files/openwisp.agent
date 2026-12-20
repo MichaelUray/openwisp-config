@@ -623,7 +623,7 @@ print_error_logs() {
 
 # report configuration status: "applied" or "error"
 report_status() {
-	local exit_code status error_reason_payload
+	local exit_code status error_reason_payload=""
 	if [ "$1" = "error" ]; then
 		error_reason_payload="error_reason=$2"
 	fi
@@ -840,9 +840,8 @@ update_configuration() {
 		error_reason=$(print_error_logs)
 	fi
 
-	# Der Marker übersteht weitere Polling-Zyklen und einen Agent-Neustart
-	# im selben Boot. /tmp/openwisp ist flüchtig. Das Umbenennen verhindert
-	# einen unvollständigen Marker, falls das Schreiben abbricht.
+	# Rename atomically before the first POST. The default directory
+	# survives agent restarts within a boot, but is cleared on reboot.
 	if (umask 077 && printf '%s\n' "$status_to_report" "$LOCAL_CHECKSUM" "$error_reason" >"${PENDING_REPORT}.tmp") \
 		&& mv "${PENDING_REPORT}.tmp" "$PENDING_REPORT"; then
 		pending_marker_saved=1
@@ -860,8 +859,8 @@ update_configuration() {
 		logger -s "report_status failed, will retry in the next cycle" \
 			-t openwisp \
 			-p daemon.warning
-		# configuration_changed vergleicht mit der temporären Prüfsumme.
-		# Beim Agent-Neustart wird sie aus der dauerhaften Datei geladen.
+		# Invalidate the working copy used by the next poll and the
+		# persistent copy restored at startup.
 		if [ "$pending_marker_saved" -eq "0" ]; then
 			rm -f "$CONFIGURATION_CHECKSUM" "$PERSISTENT_CHECKSUM"
 		fi
@@ -1021,8 +1020,7 @@ retry_pending_report() {
 			return 1
 			;;
 	esac
-	# Der Prüfsummenvergleich schützt auch nach einem Rückfall auf die
-	# zuletzt erfolgreich angewendete Konfiguration.
+	# A failed checksum fetch can restore an older applied configuration.
 	if [ -z "$pending_checksum" ] || [ "$pending_checksum" != "$(tail -n 1 "$CONFIGURATION_CHECKSUM")" ]; then
 		rm -f "$PENDING_REPORT"
 		return 0
