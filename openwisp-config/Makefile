@@ -19,7 +19,7 @@ define Package/openwisp-config
 	CATEGORY:=Administration
 	SECTION:=admin
 	SUBMENU:=openwisp
-	DEPENDS:=+curl +lua +libuci-lua +luafilesystem +luci-lib-nixio +ca-certificates
+	DEPENDS:=+curl +lua +libuci-lua +luafilesystem +luci-lib-nixio +ca-bundle
 	PKGARCH:=all
 	URL:=http://openwisp.org
 endef

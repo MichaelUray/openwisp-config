@@ -50,7 +50,11 @@ UCI configuration options must go in ``/etc/config/openwisp``.
   :ref:`config_unmanaged_configuration`
 - ``capath``: value passed to curl ``--capath`` argument, by default is
   empty; see also `curl capath argument
-  <https://curl.haxx.se/docs/manpage.html#--capath>`_
+  <https://curl.haxx.se/docs/manpage.html#--capath>`_. Even with
+  ``--capath``, curl uses the default CA bundle file unless you override
+  it with ``--cacert``. If other software needs individual CA files,
+  install ``ca-certificates`` explicitly before upgrading. Otherwise,
+  apk may remove it as an orphan.
 - ``cacert``: value passed to curl ``--cacert`` argument, by default is
   empty; see also `curl cacert argument
   <https://curl.haxx.se/docs/manpage.html#--cacert>`_
